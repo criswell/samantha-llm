@@ -49,7 +49,7 @@ Until then, instances that hear about this migration should read
 | Instance | Migrated | Notes |
 | --- | --- | --- |
 | Work laptop | yes | Live session 2026-11-17 wrote the migration; read the file in-session |
-| Linux box (idaho) | pending | Next bootstrap |
+| Linux box (idaho) | yes | Bootstrapped 2026-11-20; file read in Step 2 |
 | Windows PC (E:\work) | pending | Next bootstrap |
 
 ## Deletion criteria

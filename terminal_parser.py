@@ -16,7 +16,7 @@ class TerminalParser:
     # ANSI escape sequence patterns
     ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;?]*[a-zA-Z]')
     ANSI_COLOR = re.compile(r'\x1b\[[\d;]+m')
-    ANSI_OSC = re.compile(r'\x1b\][^\x07]*\x07')  # Operating System Command
+    ANSI_OSC = re.compile(r'\x1b\][^\x07]*?(?:\x07|\x1b\\)')  # Operating System Command
     ANSI_CSI = re.compile(r'\x1b\[[^a-zA-Z]*[a-zA-Z]')  # Control Sequence Introducer
 
     # Claude Code UI patterns
