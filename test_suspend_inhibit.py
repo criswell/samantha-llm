@@ -107,7 +107,32 @@ class InhibitExecTests(unittest.TestCase):
         self.assertEqual(execed, [])
 
 
-@unittest.skipUnless(suspend_inhibit._systemd_inhibit_path(), 'requires systemd-inhibit')
+def _inhibit_lock_grantable():
+    """True when logind actually grants a block lock in this environment.
+
+    Binary presence is not enough: acquiring the lock goes through polkit,
+    which authorizes interactive sessions only. GHA runners ship the
+    binary but have no session/agent, so the lock is denied ("requires
+    interactive authentication") and the real re-exec cannot be exercised
+    there. Probed once by actually trying: the only honest test of
+    authorization.
+    """
+    if not suspend_inhibit._systemd_inhibit_path():
+        return False
+    import subprocess
+    try:
+        probe = subprocess.run(
+            [suspend_inhibit._systemd_inhibit_path(),
+             f'--what={suspend_inhibit.INHIBIT_WHAT}', '--mode=block', 'true'],
+            capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return False
+    return probe.returncode == 0
+
+
+@unittest.skipUnless(_inhibit_lock_grantable(),
+                     'requires a grantable logind inhibit lock '
+                     '(polkit denies non-interactive CI runners)')
 class WrappedProbeSmokeTest(unittest.TestCase):
     """Real re-exec: the probe runs under an actual systemd-inhibit process."""
 
