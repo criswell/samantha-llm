@@ -49,12 +49,25 @@ class TerminalParser:
 
         return text
 
-    def parse_recording(self, recording_file: Path) -> Dict[str, Any]:
+    def parse_recording(self, recording_file: Path, stream_block: int = 8 * 1024 * 1024) -> Dict[str, Any]:
         """
         Parse terminal recording file.
 
+        Memory-lean: the recording is streamed through strip_ansi in
+        fixed-size blocks instead of being read whole. A 432MB recording
+        decodes to ~1.7GB of UCS-4 string data; holding raw + clean
+        simultaneously OOM-kills the worker on a 16GB box (the
+        2026-11-29 session 20261128_110918 incident). Block-wise
+        processing caps transient buffers regardless of file size.
+        strip_ansi is safe to apply per block because every regex in it
+        matches bounded-length sequences (OSC bodies are no longer than
+        the block; a pathological OSC spanning a whole block would only
+        degrade to being split across two blocks, which is acceptable
+        for conversation extraction).
+
         Args:
             recording_file: Path to terminal recording
+            stream_block: Block size in characters for streaming
 
         Returns:
             Dictionary with parsed content:
@@ -71,12 +84,16 @@ class TerminalParser:
             }
 
         try:
-            # Read recording
+            # Stream the recording through strip_ansi in blocks
+            parts = []
             with open(recording_file, 'r', encoding='utf-8', errors='replace') as f:
-                raw_content = f.read()
-
-            # Strip ANSI codes
-            clean_text = self.strip_ansi(raw_content)
+                while True:
+                    block = f.read(stream_block)
+                    if not block:
+                        break
+                    parts.append(self.strip_ansi(block))
+            clean_text = ''.join(parts)
+            del parts
 
             # Extract metadata from script header/footer
             metadata = self._extract_metadata(clean_text)

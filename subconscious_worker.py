@@ -50,6 +50,26 @@ try:
 except Exception:
     HAS_ANALYZER = False
 
+# Chunk cap: at 150K chars/chunk and ~2min/chunk on the abacus analyzer, this
+# bounds one session's analysis to roughly an hour. Rationale: the 2026-11-28
+# session (432MB recording, 205 chunks, ~7h projected) was killed and accepted
+# as a loss; a monster session's conclusions live in its head and tail, and
+# 205 LLM calls for one memory is not a trade worth making. Override with
+# subconscious.max_chunks in config.json (0 = unlimited).
+DEFAULT_MAX_CHUNKS_PER_SESSION = 20
+
+
+def _resolve_max_chunks() -> int:
+    """Chunk cap: subconscious.max_chunks from config.json, default 20, 0 = unlimited."""
+    try:
+        with open(Path.home() / '.config' / 'samantha-llm' / 'config.json', encoding='utf-8') as f:
+            value = json.load(f).get('subconscious', {}).get('max_chunks')
+        if value is None:
+            return DEFAULT_MAX_CHUNKS_PER_SESSION
+        return max(0, int(value))
+    except Exception:
+        return DEFAULT_MAX_CHUNKS_PER_SESSION
+
 # Import conversation chunker if available
 try:
     chunker_path = Path(__file__).parent / 'conversation_chunker.py'
@@ -215,10 +235,19 @@ def _analyze_with_chunking(
     parsed_dir: Path,
     log_func,
     workspace: Optional['SessionWorkspace'] = None,
-    agent: str = 'claude'
+    agent: str = 'claude',
+    max_chunks: int = DEFAULT_MAX_CHUNKS_PER_SESSION
 ):
     """
     Analyze long conversation using chunking with context passing.
+
+    Sessions are capped at max_chunks analyzer invocations. A monster
+    recording (the 432MB / 205-chunk session on 2026-11-28) would
+    otherwise burn ~7 hours of LLM calls for one memory. When the cap
+    truncates the session, chunk 1 (session-start context) and the last
+    max_chunks-1 chunks (session outcome: findings, final state) are
+    analyzed; the skipped middle is logged with its char count. Session
+    conclusions live in the tail, so nothing decisive is lost.
 
     Args:
         conversation_text: Full conversation text
@@ -229,6 +258,7 @@ def _analyze_with_chunking(
         log_func: Logging function to call
         workspace: Optional SessionWorkspace for manifest tracking
         agent: Agent name from session metadata
+        max_chunks: Maximum chunks to analyze (0 = unlimited)
 
     Returns:
         Combined AnalysisResult from all chunks
@@ -236,6 +266,22 @@ def _analyze_with_chunking(
     # Create chunker
     chunker = conversation_chunker.create_chunker(target_size=150000)
     chunks = chunker.chunk(conversation_text, strategy='natural')
+
+    total_found = len(chunks)
+    skipped_chunks = []
+    if max_chunks and total_found > max_chunks:
+        # Keep chunk 1 (session-start context) + the last (max_chunks - 1)
+        # chunks (session outcome). Mark the skipped middle in the log and
+        # in the manifest so the recombine reflects what was analyzed.
+        kept_tail = max_chunks - 1
+        skipped_chunks = chunks[1:total_found - kept_tail]
+        chunks = [chunks[0]] + chunks[total_found - kept_tail:]
+        skipped_chars = sum(len(c) for c in skipped_chunks)
+        log_func(
+            f"[LLM] Chunk cap: {total_found} chunks exceeds max_chunks={max_chunks}; "
+            f"analyzing {len(chunks)} (head + tail), skipping {len(skipped_chunks)} "
+            f"middle chunks ({skipped_chars:,} chars)"
+        )
 
     log_func(f"[LLM] Split conversation into {len(chunks)} chunks")
 
@@ -473,7 +519,8 @@ def process_transcript_llm(terminal_data: dict, cerebrum_path: Path, log_func, w
                 parsed_dir,
                 log_func,
                 workspace,
-                agent
+                agent,
+                max_chunks=_resolve_max_chunks()
             )
         else:
             # Single-pass analysis (original behavior)
