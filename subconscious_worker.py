@@ -285,9 +285,14 @@ def _analyze_with_chunking(
 
     log_func(f"[LLM] Split conversation into {len(chunks)} chunks")
 
-    # Initialize chunk manifest if workspace provided
+    # Initialize chunk manifest if workspace provided. The manifest keys are
+    # the ORIGINAL chunk indices (chunk.chunk_index + 1), which stay sparse
+    # (e.g. [1, 27..45]) when the cap drops middle chunks. Sizing the
+    # manifest by count alone desyncs it from every status update and leaves
+    # phantom 'pending' keys that block chunk_retry and merge (seen as the
+    # un-retryable PARTIAL on session 20261129_194059).
     if workspace:
-        workspace.init_chunk_manifest(len(chunks))
+        workspace.init_chunk_manifest(c.chunk_index + 1 for c in chunks)
 
     # Create analyzer with output_dir to save raw LLM output for each chunk
     analyzer = create_best_analyzer(prompt_path, output_dir=analyses_dir, agent=agent)
@@ -319,6 +324,7 @@ def _analyze_with_chunking(
         # Analyze chunk (raw output automatically saved to analyses_dir)
         try:
             result = analyzer.analyze(chunk_file)
+            result.chunk_number = chunk_num
 
             log_func(f"[LLM] Chunk {chunk_num} complete: {len(result.patterns)} patterns, {len(result.decisions)} decisions")
             log_func(f"[LLM] Raw output saved: analysis_{session_id}_chunk{chunk_num}.md")
@@ -360,15 +366,22 @@ def _analyze_with_chunking(
     combined_parsed_file.write_text(merged_result.to_markdown())
     log_func(f"[LLM] Combined parsed analysis saved to: {combined_parsed_file}")
 
-    # Combine all raw chunk outputs (includes Part 1 + Part 2 for each chunk)
+    # Combine all raw chunk outputs (includes Part 1 + Part 2 for each chunk).
+    # Iterate the results and pull each one's own chunk number: with the cap
+    # active, result i does NOT correspond to chunk i+1 (kept indices are
+    # sparse), so indexing by i+1 misses almost every file (only chunk 1
+    # survived into _full.md on session 20261129_194059). The denominator is
+    # the chunker's original total so headers read "Chunk 29/31", not
+    # "Chunk 29/4".
     log_func(f"[LLM] Combining raw chunk outputs...")
+    total_original = chunks[0].total_chunks if chunks else len(chunk_results)
     combined_sections = []
-    for i in range(len(chunk_results)):
-        chunk_num = i + 1
+    for result in chunk_results:
+        chunk_num = result.chunk_number
         chunk_raw_file = analyses_dir / f'analysis_{session_id}_chunk{chunk_num}.md'
         if chunk_raw_file.exists():
             chunk_content = chunk_raw_file.read_text()
-            combined_sections.append(f"# Chunk {chunk_num}/{len(chunk_results)}\n\n{chunk_content}")
+            combined_sections.append(f"# Chunk {chunk_num}/{total_original}\n\n{chunk_content}")
 
     # Save combined raw output (full detailed analysis)
     combined_raw_file = analyses_dir / f'analysis_{session_id}_full.md'

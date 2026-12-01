@@ -103,22 +103,37 @@ class SessionWorkspace:
         with open(self.status_file) as f:
             return json.load(f)
 
-    def init_chunk_manifest(self, total_chunks: int):
+    def init_chunk_manifest(self, total_chunks):
         """
         Initialize chunk processing manifest.
 
         Args:
-            total_chunks: Total number of chunks to process
+            total_chunks: Number of chunks to process. Pass an int for the
+                legacy contiguous numbering (keys 1..N), or an iterable of
+                chunk numbers when the analysis addresses chunks by their
+                original indices (the chunk cap keeps chunk 1 plus the tail,
+                so the kept numbers are sparse, e.g. [1, 27, 28, ..., 45]).
+
+        The manifest keys must match the chunk numbers used everywhere else
+        (status updates, parsed/parsed_<sid>_chunk<N>.txt files,
+        analyses/analysis_<sid>_chunk<N>.md outputs). Sizing the manifest by
+        a count while updates address original indices desyncs the two and
+        leaves phantom 'pending' keys that block chunk_retry and merge.
         """
+        if isinstance(total_chunks, int):
+            chunk_numbers = list(range(1, total_chunks + 1))
+        else:
+            chunk_numbers = list(total_chunks)
+
         manifest = {
             'session_id': self.session_id,
-            'total_chunks': total_chunks,
+            'total_chunks': len(chunk_numbers),
             'created_at': datetime.now().isoformat(),
             'chunks': {}
         }
 
         # Initialize all chunks as pending
-        for i in range(1, total_chunks + 1):
+        for i in chunk_numbers:
             manifest['chunks'][str(i)] = {
                 'status': 'pending',
                 'attempts': 0,

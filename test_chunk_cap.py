@@ -188,5 +188,94 @@ class ChunkSelectionLogicTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 30)
 
 
+class CappedManifestSyncTests(unittest.TestCase):
+    """Manifest keys and _full.md must stay in sync with kept chunk indices.
+
+    Regression for session 20261129_194059: the manifest was sized by the
+    capped count (20 -> keys 1..20) while status updates addressed original
+    indices (1, 27..45). The 19 phantom 'pending' keys made
+    chunk_failure_counts() report 20/39, the worker stamped 'partial', and
+    chunk_retry reported 'No failed chunks to retry' forever (it only
+    retries status=='failed'). The _full.md combine indexed files by
+    result position (i+1) instead of chunk number, so 19 of 20 raw
+    analyses were missing from the combined output.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cerebrum = Path(self.tmp.name) / 'cerebrum'
+        self.analyses_dir = self.cerebrum / 'analyses'
+        self.parsed_dir = self.cerebrum / 'parsed'
+        self.analyses_dir.mkdir(parents=True)
+        self.parsed_dir.mkdir()
+        self._orig_factory = worker.create_best_analyzer
+        self._orig_has_chunker = worker.HAS_CHUNKER
+        worker.HAS_CHUNKER = True
+
+        def fake_factory(prompt_path, output_dir=None, agent=None):
+            from conversation_analyzer import AnalysisResult
+            analyses_dir = self.analyses_dir
+
+            class StubAnalyzer:
+                def analyze(self, chunk_file):
+                    # Pretend the analyzer saved its raw output (the real
+                    # HeadlessAgentAnalyzer does this via output_dir).
+                    name = chunk_file.stem.replace('parsed_', 'analysis_') + '.md'
+                    (analyses_dir / name).write_text(f'raw for {chunk_file.name}')
+                    return AnalysisResult(patterns=['p'], decisions=[],
+                                          todos=[], preferences=[],
+                                          learnings=[], summary='s')
+            return StubAnalyzer()
+        worker.create_best_analyzer = fake_factory
+
+    def tearDown(self):
+        worker.create_best_analyzer = self._orig_factory
+        worker.HAS_CHUNKER = self._orig_has_chunker
+        self.tmp.cleanup()
+
+    def _run_capped(self):
+        from session_workspace import SessionWorkspace
+        ws = SessionWorkspace('test_capped_session', self.cerebrum,
+                              base_dir=self.cerebrum)
+        ws.create()
+        text = make_synthetic_text(30)  # -> 31 chunks
+        worker._analyze_with_chunking(
+            text, ws.session_id, Path('prompt'), self.analyses_dir,
+            self.parsed_dir, lambda m: None, ws, 'claude', max_chunks=4)
+        return ws
+
+    def test_manifest_keys_match_kept_indices(self):
+        ws = self._run_capped()
+        manifest = ws.get_chunk_manifest()
+        keys = sorted(int(k) for k in manifest['chunks'])
+        # 31 chunks found, cap 4 keeps chunk 1 + tail 3: indices 1, 29, 30, 31
+        self.assertEqual(keys, [1, 29, 30, 31])
+        self.assertEqual(manifest['total_chunks'], 4)
+
+    def test_capped_session_ends_all_complete(self):
+        """Every kept chunk must end 'complete'; no phantom 'pending' keys.
+
+        This is the exact state that deadlocked 20261129_194059: if any
+        key is left 'pending', chunk_failure_counts() reports complete<total,
+        the worker stamps 'partial', and chunk_retry cannot fix it.
+        """
+        ws = self._run_capped()
+        counts = ws.chunk_failure_counts()
+        self.assertEqual(counts['complete'], counts['total'])
+        self.assertEqual(counts['failed'], 0)
+
+    def test_full_md_contains_every_kept_chunk(self):
+        ws = self._run_capped()
+        full = (self.analyses_dir /
+                'analysis_test_capped_session_full.md').read_text()
+        # Every kept chunk's raw output is present, headers carry the
+        # ORIGINAL denominator (out of 31), and nothing from the skipped
+        # middle leaked in.
+        for n in (1, 29, 30, 31):
+            self.assertIn(f'# Chunk {n}/31', full)
+            self.assertIn(f'raw for parsed_test_capped_session_chunk{n}.txt', full)
+        self.assertNotIn('# Chunk 2/31', full)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -23,6 +23,12 @@ class AnalysisResult:
     preferences: List[str] = field(default_factory=list)
     learnings: List[str] = field(default_factory=list)
     summary: Optional[str] = None
+    # Original chunk index this result came from (1-based). Set by the
+    # chunked-analysis loop so downstream consumers (the raw _full.md
+    # combine) can locate the chunk's files even when the cap keeps sparse
+    # indices (e.g. 1, 27..45). Optional with a default so hand-built
+    # results (tests, single-pass) stay valid.
+    chunk_number: Optional[int] = None
 
     def is_empty(self) -> bool:
         """Check if analysis found anything."""
